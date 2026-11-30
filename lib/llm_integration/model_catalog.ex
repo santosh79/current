@@ -5,6 +5,7 @@ defmodule Current.ModelCatalog do
   the client that serves it:
 
       %{
+        "google:gemini-4-neon" => Current.LLMClient.Google,
         "openai:gpt-5.6" => Current.LLMClient.OpenAI,
         "anthropic:claude-opus-5-5" => Current.LLMClient.Anthropic
       }
@@ -75,7 +76,8 @@ defmodule Current.ModelCatalog do
   defp llm_clients do
     Application.get_env(:current, :model_catalog_clients, [
       Current.LLMClient.OpenAI,
-      Current.LLMClient.Anthropic
+      Current.LLMClient.Anthropic,
+      Current.LLMClient.Google
     ])
   end
 

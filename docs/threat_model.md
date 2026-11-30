@@ -68,6 +68,7 @@ ol. Everything below follows from that.
         │        │        run commands            │
         ▼        ▼              ▼                 ▼
     OpenAI /  project     project dir;        data dir
+    Google /
     Anthropic dir         via commands,       (_data/)
                           the OS, the
                           network, all
@@ -91,7 +92,7 @@ ol. Everything below follows from that.
 |---|---|
 | The project directory | The thing being changed. Its integrity is the point |
 | Everything else the runtime's user can reach | Home directory, SSH keys, other repos, cloud credentials. Reachable by commands |
-| API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) | Spend money; in the runtime's environment |
+| API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) | Spend money; in the runtime's environment |
 | Access to the HTTP API port | Whoever can reach it controls the runtime (T6) |
 | Secrets inside the project | Can reach the provider (via observe) or the data dir (via read results and command output) |
 | The data dir (`_data/`) | The record. Also holds copies of everything read, deleted, edited or printed |
@@ -411,7 +412,7 @@ process group) and an output cap first; then log snapshots.
 
 ### T12. Talking to the model provider
 
-OpenAI and Anthropic requests use Erlang's `:httpc` through
+Google Gemini, OpenAI and Anthropic requests use Erlang's `:httpc` through
 `Current.LLMClient.HTTP`. All four operations (completion and model listing
 for both providers) explicitly pass `ssl:` options with `verify: :verify_peer`,
 OS CA certificates from `:public_key.cacerts_get/0`, HTTPS hostname matching,
@@ -429,6 +430,9 @@ config :current, Current.LLMClient.OpenAI,
 
 config :current, Current.LLMClient.Anthropic,
   base_url: "https://api.anthropic.com/v1"
+
+config :current, Current.LLMClient.Google,
+  base_url: "https://generativelanguage.googleapis.com/v1beta"
 ```
 
 Overrides are read per call, must use HTTPS, and may not contain embedded
@@ -562,5 +566,5 @@ cheapest way to keep the claim true.
 | Hash chain verified on start; bad commit refused | `Current.Consensus.Log.put/2`, `init/1`; `Commit.hash/1` | Flip a byte in a closed segment; startup must fail naming it |
 | Artifacts are content-addressed but not re-verified on read | `Current.BlobStore.put/1`, `read/1` | |
 | Reviewer identity is the client's `$USER` | `Current.CLI.reviewer/0` | |
-| Provider calls explicitly verify certificates and HTTPS hostnames, using TLS 1.2/1.3 and OS CAs; CA-loading failures return an error | `Current.LLMClient.HTTP.request/3` and `ssl_opts/1`, used by OpenAI and Anthropic for completion and model listing | `test/llm_integration/tls_test.exs` checks untrusted-CA refusal for all four operations; `http_test.exs` checks policy and missing CA stores |
+| Provider calls explicitly verify certificates and HTTPS hostnames, using TLS 1.2/1.3 and OS CAs; CA-loading failures return an error | `Current.LLMClient.HTTP.request/3` and `ssl_opts/1`, used by Google, OpenAI and Anthropic for completion and model listing | `test/llm_integration/tls_test.exs` checks untrusted-CA refusal for all four operations; `http_test.exs` checks policy and missing CA stores |
 | Every HTTP route rejects unapproved Host authorities and browser Origins before reading the body | `Current.HTTP.RequestGuard`, before `Plug.Parsers` in `Current.HTTP.Router` | `test/http/request_guard_test.exs` covers loopback ports, configured hosts, missing/repeated headers, foreign origins, and both response formats |

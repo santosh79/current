@@ -42,7 +42,7 @@ defmodule Current do
   registered or recorded.
 
   The request must name its model: `req.model` is one entry of
-  `Current.ModelCatalog.all/0`, e.g. `"anthropic:claude-opus-5-5"`. It
+  `Current.ModelCatalog.all/1`, e.g. `"anthropic:claude-opus-5-5"`. It
   is checked against the catalog here, up front. One the catalog doesn't
   list is rejected with `{:error, {:unknown_model, model}}`, and a
   request without one with `{:error, :model_required}`, in both cases
@@ -50,8 +50,7 @@ defmodule Current do
   recorded on TaskCreated; WorkflowOrchestrator picks the provider's
   client from it and the proposal builder asks that client for it.
 
-  The catalog is filled asynchronously at startup (and by
-  `Current.ModelCatalog.refresh/0`), so until a provider has answered,
+  The catalog is filled asynchronously at startup, so until a provider has answered,
   its models are unknown and are rejected here.
 
   `req.timeout_ms` bounds how long producing the proposal may take. nil

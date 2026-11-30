@@ -160,7 +160,7 @@ record. `current events` prints it.
 - Elixir 1.19 on Erlang/OTP (`mise.toml` pins OTP 28.5 and Elixir 1.19.5;
   run `mise install` if you use [mise](https://mise.jdx.dev/))
 - `git`, `make`, and `bash`
-- An OpenAI or Anthropic API key
+- An OpenAI, Anthropic or Google Gemini API key
 
 ### 1. Get the code and build
 
@@ -178,7 +178,7 @@ In one terminal, export a key and start the server. It listens on
 `127.0.0.1:4000` and prints every request and commit as it happens.
 
 ```sh
-export ANTHROPIC_API_KEY="..."     # or OPENAI_API_KEY
+export GEMINI_API_KEY="..."     # or ANTHROPIC_API_KEY/OPENAI_API_KEY
 export CURRENT_ALLOWED_COMMANDS=npm  # commands are denied unless allowlisted
 bin/current-server
 ```
@@ -609,6 +609,7 @@ These are not substitutes for authentication. See [Security](#security) and the
 
 | Variable | Read by | Meaning |
 |---|---|---|
+| `GEMINI_API_KEY` | runtime | Enables `google:*` models |
 | `OPENAI_API_KEY` | runtime | Enables `openai:*` models |
 | `ANTHROPIC_API_KEY` | runtime | Enables `anthropic:*` models |
 | `CURRENT_DATA_DIR` | runtime (prod) | Where the log and artifacts live (default `./_data`) |
@@ -635,7 +636,7 @@ one is set.
 | `http[:allowed_hosts]` | `[]` | Exact Host authorities allowed in addition to loopback hosts on the configured port, for example `current.internal:443` |
 | `mcp[:allowed_origins]` | `[]` | Exact browser origins allowed on every route in addition to loopback origins |
 | `mcp[:allow_loopback_origins]` | `true` | Whether browser origins on `localhost`, `127.0.0.1`, and `[::1]` are accepted |
-| `model_catalog_clients` | OpenAI, Anthropic | Providers asked for models |
+| `model_catalog_clients` | OpenAI, Anthropic, Google | Providers asked for models |
 
 **Proposal snapshots.** When `generate_proposal_files` is `true`, the runtime
 periodically writes a human-readable Markdown snapshot of each produced
@@ -698,7 +699,7 @@ vulnerabilities privately.
 | State and rejections rebuilt deterministically from the log | ✅ |
 | Content-addressed artifacts for every input and output | ✅ |
 | Versioned events with upcasting | ✅ |
-| OpenAI and Anthropic models, chosen per task | ✅ |
+| Google, OpenAI and Anthropic models, chosen per task | ✅ |
 | MCP tools over stateless Streamable HTTP (`POST /mcp`) | ✅ |
 | Command executable allowlist (deny by default) | ✅ |
 | `current export` / `current replay`: re-execute on another machine and diff | planned |

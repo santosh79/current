@@ -1,7 +1,7 @@
 defmodule Current.LLMIntegration.TLSTest do
   use ExUnit.Case, async: false
 
-  alias Current.LLMClient.{Anthropic, OpenAI}
+  alias Current.LLMClient.{Anthropic, OpenAI, Google}
 
   @moduletag :capture_log
   @timeout_ms 5_000
@@ -33,7 +33,7 @@ defmodule Current.LLMIntegration.TLSTest do
     start_supervised!({Task, fn -> serve(listener, owner) end})
 
     previous =
-      for {provider, key} <- [{OpenAI, "OPENAI_API_KEY"}, {Anthropic, "ANTHROPIC_API_KEY"}] do
+      for {provider, key} <- [{OpenAI, "OPENAI_API_KEY"}, {Google, "GEMINI_API_KEY"} ,{Anthropic, "ANTHROPIC_API_KEY"}] do
         saved = {provider, Application.fetch_env(:current, provider), key, System.get_env(key)}
         Application.put_env(:current, provider, base_url: "https://127.0.0.1:#{port}/v1")
         System.put_env(key, "local-test-key")
