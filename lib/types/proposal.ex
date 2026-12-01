@@ -9,6 +9,7 @@ defmodule Current.Proposal do
     :dependencies,
     observations: [],
     revision: 0,
+    tokens_consumed: nil,
     revises: nil
   ]
 
@@ -26,6 +27,7 @@ defmodule Current.Proposal do
           # intents are. Empty for a proposal produced without looking at
           # anything.
           observations: [Current.Observation.t()],
+          tokens_consumed: Current.LLM.usage() | nil,
           # 0 for the first proposal of a workflow; n for the proposal
           # produced after the n-th revision request. Stamped by the
           # orchestrator, never by the model.
@@ -72,6 +74,7 @@ defmodule Current.Proposal do
     |> Map.put_new(:observations, [])
     |> Map.put_new(:revision, 0)
     |> Map.put_new(:revises, nil)
+    |> Map.put_new(:tokens_consumed, nil)
   end
 
   def upcast(other), do: other

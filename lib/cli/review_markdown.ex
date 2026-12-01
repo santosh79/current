@@ -25,6 +25,7 @@ defmodule Current.CLI.ReviewMarkdown do
       "",
       "- **Proposal:** `#{proposal["id"]}`",
       "- **Workflow:** `#{workflow["id"]}`",
+      "- **Model:** `#{review["model"]}`",
       if(root, do: "- **Project:** `#{root}`"),
       if(workflow["status"],
         do: "- **Status:** #{workflow["status"]} (#{workflow["mode"]} mode)",

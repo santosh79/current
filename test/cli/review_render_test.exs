@@ -67,7 +67,7 @@ defmodule Current.CLI.ReviewRenderTest do
   end
 
   # A review as Inspector.review/2 returns it, built by hand.
-  defp review(intents, overrides \\ %{}) do
+  defp review_view(intents, overrides \\ %{}) do
     proposal = %Proposal{
       id: "sha256:" <> String.duplicate("a", 64),
       workflow_id: "sha256:" <> String.duplicate("b", 64),
@@ -84,6 +84,7 @@ defmodule Current.CLI.ReviewRenderTest do
         revisions_remaining: 10,
         feedback: nil,
         workflow_id: proposal.workflow_id,
+        model: "test_model",
         status: :waiting_for_approval,
         mode: :apply,
         project_dir: "/proj",
@@ -126,7 +127,7 @@ defmodule Current.CLI.ReviewRenderTest do
 
       md =
         render(
-          review([edit], %{artifacts: %{"o" => excerpt("o", "old"), "n" => excerpt("n", "new")}})
+          review_view([edit], %{artifacts: %{"o" => excerpt("o", "old"), "n" => excerpt("n", "new")}})
         )
 
       assert md =~ "# Proposal review"
@@ -147,7 +148,7 @@ defmodule Current.CLI.ReviewRenderTest do
 
       text = "Example:\n```sh\nmix test\n```"
 
-      md = render(review([write], %{artifacts: %{"c" => excerpt("c", text)}}))
+      md = render(review_view([write], %{artifacts: %{"c" => excerpt("c", text)}}))
       assert md =~ "````markdown\n#{text}\n````"
     end
 
@@ -168,7 +169,7 @@ defmodule Current.CLI.ReviewRenderTest do
         "o" => %Excerpt{id: "o", status: :omitted}
       }
 
-      md = render(review(intents, %{artifacts: artifacts}))
+      md = render(review_view(intents, %{artifacts: artifacts}))
 
       assert md =~ "_… showing 2 of 50 lines"
       assert md =~ "full: `current artifact t`_"
@@ -187,7 +188,7 @@ defmodule Current.CLI.ReviewRenderTest do
         evidence: %{source_intent_id: "c1", condition: :exit_code_equals, value: 0}
       }
 
-      md = render(review([cmd, claim]))
+      md = render(review_view([cmd, claim]))
 
       assert md =~ "### 1. RunCommand\n\n```sh\nnpm test\n```"
 
@@ -199,7 +200,7 @@ defmodule Current.CLI.ReviewRenderTest do
       read = %Intent.ReadFile{id: "r1", proposal_id: "p", path: "/etc/passwd"}
       error = %ValidationError{intent_id: "r1", reason: "path outside project"}
 
-      md = render(review([read], %{status: :validation_failed, validation_error: error}))
+      md = render(review_view([read], %{status: :validation_failed, validation_error: error}))
 
       assert md =~ "## ✗ Validation failed\n\n- **At:** intent 1 (ReadFile `/etc/passwd`)"
       assert md =~ "- **Reason:** path outside project"
@@ -207,7 +208,7 @@ defmodule Current.CLI.ReviewRenderTest do
     end
 
     test "an approved proposal says how to apply it" do
-      md = render(review([], %{status: :approved}))
+      md = render(review_view([], %{status: :approved}))
 
       assert md =~ "Approved. Nothing has been applied yet."
       assert md =~ "Apply with: `current apply sha256:aaaaaaaaaaaa`"
@@ -216,7 +217,7 @@ defmodule Current.CLI.ReviewRenderTest do
 
     test "a document without mutable workflow status renders its stable mode" do
       document =
-        review([])
+        review_view([])
         |> ReviewJSON.to_map()
         |> update_in(["workflow"], &Map.delete(&1, "status"))
         |> Map.drop(["current_proposal_id", "revisions_remaining"])
@@ -251,7 +252,7 @@ defmodule Current.CLI.ReviewRenderTest do
       error = %ValidationError{intent_id: "c2", reason: "bad", details: %{got: {:tuple, 1}}}
 
       doc =
-        review([cmd, patch, claim], %{
+        review_view([cmd, patch, claim], %{
           artifacts: %{
             "d" => excerpt("d", "+x", truncated: true, total_lines: 9),
             "e" => excerpt("e", "y")

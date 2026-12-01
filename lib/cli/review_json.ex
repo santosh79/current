@@ -81,6 +81,7 @@ defmodule Current.CLI.ReviewJSON do
         "revision" => proposal.revision,
         "revises" => proposal.revises
       },
+      "model" => review.model,
       "current_proposal_id" => review.current_proposal_id,
       "revisions_remaining" => review.revisions_remaining,
       "feedback" => review.feedback,

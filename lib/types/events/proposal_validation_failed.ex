@@ -1,5 +1,5 @@
 defmodule Current.Event.ProposalValidationFailed do
-  use Current.Event.Versioned, version: 3
+  use Current.Event.Versioned, version: 4
 
   @enforce_keys [:id, :workflow_id, :proposal, :error, :timestamp]
   defstruct [:id, :workflow_id, :proposal, :error, :timestamp, version: @schema_version]
@@ -19,4 +19,7 @@ defmodule Current.Event.ProposalValidationFailed do
 
   # v3: Current.Proposal gained :revision and :revises.
   def upcast(fields, 2), do: Map.update(fields, :proposal, nil, &Current.Proposal.upcast/1)
+
+  # v3: Current.Proposal gained :tokens_consumed.
+  def upcast(fields, 3), do: Map.update(fields, :proposal, nil, &Current.Proposal.upcast/1)
 end

@@ -1,5 +1,5 @@
 defmodule Current.Event.ProposalProduced do
-  use Current.Event.Versioned, version: 4
+  use Current.Event.Versioned, version: 5
 
   @enforce_keys [:id, :workflow_id, :timestamp]
   defstruct [
@@ -28,4 +28,7 @@ defmodule Current.Event.ProposalProduced do
 
   # v4: Current.Proposal gained :revision and :revises.
   def upcast(fields, 3), do: Map.update(fields, :proposal, nil, &Current.Proposal.upcast/1)
+
+  # v5: Current.Proposal gained :tokens_consumed.
+  def upcast(fields, 4), do: Map.update(fields, :proposal, nil, &Current.Proposal.upcast/1)
 end

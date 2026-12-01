@@ -9,7 +9,7 @@ defmodule Current.ProposalFiles do
 
   use GenServer
 
-  alias Current.{Inspector, Proposal, ProposalStore, TaskStore, Workflow, WorkflowStore}
+  alias Current.{Inspector, Proposal, ProposalStore, TaskStore, Workflow, WorkflowStore, Intent, Observation}
   alias Current.CLI.{ReviewJSON, ReviewMarkdown}
 
   @default_interval_ms 20_000
@@ -93,10 +93,15 @@ defmodule Current.ProposalFiles do
   def render_snapshot(proposal_id) do
     {:ok, review} = Inspector.review(proposal_id, %{max_lines: 2_000})
 
-    review
-    |> ReviewJSON.to_map()
-    |> immutable_document()
-    |> ReviewMarkdown.render()
+    base =
+      review
+      |> ReviewJSON.to_map()
+      |> immutable_document()
+      |> ReviewMarkdown.render()
+
+    [base, render_tokens_consumed(review.proposal.tokens_consumed), render_observed(review.proposal.observations)]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n\n")
   end
 
   defp tick(state) do
@@ -184,4 +189,69 @@ defmodule Current.ProposalFiles do
     |> Path.expand()
     |> Path.join("proposals")
   end
+
+  defp render_tokens_consumed(nil), do: nil
+
+  defp render_tokens_consumed(usage) do
+    cache_lines =
+      [
+        if(usage[:cache_read_input_tokens],
+          do: "- **Cache read input tokens:** #{usage.cache_read_input_tokens}"
+        ),
+        if(usage[:cache_creation_input_tokens],
+          do: "- **Cache creation input tokens:** #{usage.cache_creation_input_tokens}"
+        )
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    ([
+       "## Token usage",
+       "",
+       "- **Total tokens:** #{usage.total_tokens}",
+       "- **Input tokens:** #{usage.input_tokens}",
+       "- **Output tokens:** #{usage.output_tokens}"
+     ] ++ cache_lines)
+    |> Enum.join("\n")
+  end
+
+  defp render_observed(nil), do: nil
+  defp render_observed([]), do: nil
+
+  defp render_observed(observations) do
+    lines =
+      observations
+      |> Enum.flat_map(&observed_entries/1)
+      |> Enum.uniq()
+
+    case lines do
+      [] ->
+        nil
+
+      lines ->
+        (["## Observed files", ""] ++ Enum.map(lines, &"- #{&1}"))
+        |> Enum.join("\n")
+    end
+  end
+
+  # If you only want files that were actually shown to the model:
+  defp observed_entries(%Observation{status: :shown, intent: %Intent.ReadFile{path: path}}),
+    do: ["`#{path}` (read_file)"]
+
+  defp observed_entries(%Observation{
+         status: :shown,
+         intent: %Intent.Grep{pattern: pat, paths: paths}
+       }),
+       do: Enum.map(paths, &"`#{&1}` (grep `#{pat}`)")
+
+  defp observed_entries(%Observation{
+         status: :shown,
+         intent: %Intent.Glob{pattern: pat, base_dir: dir}
+       }),
+       do: ["glob `#{pat}` in `#{dir}`"]
+
+  # Optional: include refused observations too if you want to see what the model tried to access
+  defp observed_entries(%Observation{status: :refused, intent: intent, error: error}),
+    do: ["~~`#{Current.ActivityHub.label(intent)}`~~ (refused: #{error})"]
+
+  defp observed_entries(_legacy_or_other), do: []
 end

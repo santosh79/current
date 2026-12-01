@@ -56,6 +56,7 @@ defmodule Current.Inspector do
           status: Current.Workflow.status(),
           mode: Current.Mode.t(),
           project_dir: Path.t() | nil,
+          model: String.t() | nil,
           raw_output_blob_id: Current.Id.t() | nil,
           validation_error: Current.Error.ValidationError.t() | nil,
           # The workflow's most recent proposal. Differs from
@@ -139,9 +140,9 @@ defmodule Current.Inspector do
             nil
         end)
 
-      project_dir =
+      task =
         case TaskStore.get(workflow.task_id) do
-          {:ok, task} -> task.project_dir
+          {:ok, task} -> task
           {:error, :not_found} -> nil
         end
 
@@ -151,7 +152,8 @@ defmodule Current.Inspector do
          workflow_id: workflow.id,
          status: workflow.status,
          mode: workflow.mode,
-         project_dir: project_dir,
+         model: task.model,
+         project_dir: task.project_dir,
          raw_output_blob_id: produced && produced.raw_output_blob_id,
          validation_error: failed && failed.error,
          current_proposal_id: Workflow.current_proposal(workflow).id,
