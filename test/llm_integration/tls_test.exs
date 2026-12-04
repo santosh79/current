@@ -1,7 +1,7 @@
 defmodule Current.LLMIntegration.TLSTest do
   use ExUnit.Case, async: false
 
-  alias Current.LLMClient.{Anthropic, OpenAI, Google}
+  alias Current.LLMClient.{Anthropic, OpenAI, Google, Bedrock}
 
   @moduletag :capture_log
   @timeout_ms 5_000
@@ -32,16 +32,33 @@ defmodule Current.LLMIntegration.TLSTest do
 
     start_supervised!({Task, fn -> serve(listener, owner) end})
 
+    previous_regions =
+      for name <- ["AWS_REGION", "AWS_DEFAULT_REGION"] do
+        saved = {name, System.get_env(name)}
+        System.delete_env(name)
+        saved
+      end
+
     previous =
-      for {provider, key} <- [{OpenAI, "OPENAI_API_KEY"}, {Google, "GEMINI_API_KEY"} ,{Anthropic, "ANTHROPIC_API_KEY"}] do
+      for {provider, key} <- [
+            {OpenAI, "OPENAI_API_KEY"},
+            {Google, "GEMINI_API_KEY"},
+            {Anthropic, "ANTHROPIC_API_KEY"},
+            {Bedrock, "AWS_BEARER_TOKEN_BEDROCK"}
+          ] do
         saved = {provider, Application.fetch_env(:current, provider), key, System.get_env(key)}
         Application.put_env(:current, provider, base_url: "https://127.0.0.1:#{port}/v1")
+
         System.put_env(key, "local-test-key")
         saved
       end
 
     on_exit(fn ->
       :ssl.close(listener)
+
+      for {name, value} <- previous_regions do
+        if value == nil, do: System.delete_env(name), else: System.put_env(name, value)
+      end
 
       for {provider, config, key, value} <- previous do
         case config do
@@ -78,7 +95,9 @@ defmodule Current.LLMIntegration.TLSTest do
     end
   end
 
-  for provider <- [OpenAI, Anthropic], operation <- [:complete, :list_models] do
+  for provider <- [OpenAI, Anthropic, Google, Bedrock],
+      operation <- [:complete, :list_models],
+      {provider, operation} != {Bedrock, :list_models} do
     test "#{inspect(provider)} #{operation} refuses a certificate from an untrusted CA" do
       provider = unquote(provider)
 

@@ -9,7 +9,17 @@ defmodule Current.ProposalFiles do
 
   use GenServer
 
-  alias Current.{Inspector, Proposal, ProposalStore, TaskStore, Workflow, WorkflowStore, Intent, Observation}
+  alias Current.{
+    Inspector,
+    Proposal,
+    ProposalStore,
+    TaskStore,
+    Workflow,
+    WorkflowStore,
+    Intent,
+    Observation
+  }
+
   alias Current.CLI.{ReviewJSON, ReviewMarkdown}
 
   @default_interval_ms 20_000
@@ -99,7 +109,11 @@ defmodule Current.ProposalFiles do
       |> immutable_document()
       |> ReviewMarkdown.render()
 
-    [base, render_tokens_consumed(review.proposal.tokens_consumed), render_observed(review.proposal.observations)]
+    [
+      base,
+      render_tokens_consumed(review.proposal.tokens_consumed),
+      render_observed(review.proposal.observations)
+    ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join("\n\n")
   end

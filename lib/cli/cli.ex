@@ -322,7 +322,7 @@ defmodule Current.CLI do
       proposal  A proposal in full: intents, claims, artifacts.
       review    A proposal with its diffs and file contents, as Markdown (or --json).
       artifact  An artifact's exact bytes, e.g. a proposed diff.
-      models    Models currently discovered from configured LLM providers.
+      models    Models available in the runtime's model catalog.
       status    Whether the runtime is up, and how it is configured.
 
     Options:
