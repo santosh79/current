@@ -127,7 +127,9 @@ defmodule Current.CLI.ReviewRenderTest do
 
       md =
         render(
-          review_view([edit], %{artifacts: %{"o" => excerpt("o", "old"), "n" => excerpt("n", "new")}})
+          review_view([edit], %{
+            artifacts: %{"o" => excerpt("o", "old"), "n" => excerpt("n", "new")}
+          })
         )
 
       assert md =~ "# Proposal review"
