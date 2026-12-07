@@ -571,7 +571,8 @@ defmodule Current.WorkflowOrchestrator do
   end
 
   defp propose(event) do
-    :ok = Current.Consensus.propose(event)
+    {:ok, _index} = Current.Consensus.propose(event)
+    :ok
   end
 
   ## External notifications

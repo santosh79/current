@@ -2,6 +2,7 @@ defmodule Current.Replay.ApplicationRestartRecoveryTest do
   use ExUnit.Case, async: false
 
   import Current.TestHelpers, only: [request: 1, model: 0]
+  import ExUnit.CaptureLog, only: [capture_log: 2]
 
   alias Current.{Event, EventStore, Id}
   alias Current.Consensus.{FailedEventsLog, Log}
@@ -9,14 +10,23 @@ defmodule Current.Replay.ApplicationRestartRecoveryTest do
   @receive_timeout 5_000
 
   setup do
+    # Registry registration links subscribers to a registry partition. These
+    # tests intentionally stop that registry while subscribed, so its shutdown
+    # must not kill the test before application restart and cleanup finish.
+    Process.flag(:trap_exit, true)
+
     path = Path.join(System.tmp_dir!(), "current_wal_test_#{System.unique_integer([:positive])}")
     old_path = Application.get_env(:current, :data_dir)
     :ok = Application.put_env(:current, :data_dir, path)
 
     on_exit(fn ->
       :ok = Application.put_env(:current, :data_dir, old_path)
-      restart_application()
-      File.rm_rf!(path)
+
+      try do
+        restart_application()
+      after
+        File.rm_rf!(path)
+      end
     end)
 
     restart_application()
@@ -25,7 +35,11 @@ defmodule Current.Replay.ApplicationRestartRecoveryTest do
   end
 
   defp restart_application do
-    :ok = Application.stop(:current)
+    case Application.stop(:current) do
+      :ok -> :ok
+      {:error, {:not_started, :current}} -> :ok
+    end
+
     :ok = Application.start(:current)
   end
 
@@ -59,7 +73,6 @@ defmodule Current.Replay.ApplicationRestartRecoveryTest do
         is_pid(Process.whereis(Current.Consensus.Log)) and
         is_pid(Process.whereis(Current.EventStore)) and
         is_pid(Process.whereis(Current.Consensus.SingleNodeServer)) and
-        is_pid(Process.whereis(Current.EventCommitter)) and
         is_pid(Process.whereis(Current.TaskStore)) and
         is_pid(Process.whereis(Current.ProposalStore)) and
         is_pid(Process.whereis(Current.WorkflowStore)) and
@@ -91,6 +104,174 @@ defmodule Current.Replay.ApplicationRestartRecoveryTest do
     end
   end
 
+  test "consensus indexes survive rejection, pagination, duplicate delivery and replay" do
+    workflow_id = Id.generate()
+    :ok = Current.EventNotifier.subscribe(self(), workflow_id, :all)
+
+    created = %Event.WorkflowCreated{
+      id: Id.generate(),
+      workflow_id: workflow_id,
+      task_id: Id.generate(),
+      mode: :apply,
+      timestamp: DateTime.utc_now()
+    }
+
+    rejected = %Event.WorkflowCompleted{
+      id: Id.generate(),
+      workflow_id: workflow_id,
+      timestamp: DateTime.utc_now()
+    }
+
+    started = %Event.ProposalProductionStarted{
+      id: Id.generate(),
+      workflow_id: workflow_id,
+      timestamp: DateTime.utc_now()
+    }
+
+    assert {:ok, 1} = Current.Consensus.propose(created)
+    assert_receive {:event_committed, %{position: 1, event: ^created}}, @receive_timeout
+    assert {:ok, 2} = Current.Consensus.propose(rejected)
+    :ok = await_failed_event(rejected.id)
+    assert {:ok, %{index: 2, event: ^rejected, reason: reason}} = FailedEventsLog.get_entry(2)
+    assert reason != nil
+    assert EventStore.latest_position() == 1
+    assert :sys.get_state(EventStore).last_applied_index == 2
+    refute_receive {:event_committed, %{event: ^rejected}}, 50
+
+    assert {:ok, 3} = Current.Consensus.propose(started)
+    assert_receive {:event_committed, %{position: 3, event: ^started}}, @receive_timeout
+    assert {:ok, [%{position: 3, event: ^started}]} = EventStore.entries_after(1, 1)
+    assert {:ok, [%{position: 3}]} = EventStore.entries_after(2, 1)
+    assert {:ok, []} = EventStore.entries_after(3, 1)
+    assert Enum.map(EventStore.list_entries_by_workflow_id(workflow_id), & &1.position) == [1, 3]
+    assert {:ok, %{status: :planning}} = Current.WorkflowStore.get(workflow_id)
+
+    assert {:ok, commit} = Log.get_commit(3)
+    send(EventStore, {:consensus_confirmed, commit})
+    assert :sys.get_state(EventStore).last_applied_index == 3
+    refute_receive {:event_committed, %{event: ^started}}, 50
+
+    failures = FailedEventsLog.entries()
+    restart_application()
+
+    assert Enum.map(EventStore.list_entries_by_workflow_id(workflow_id), & &1.position) == [1, 3]
+    assert FailedEventsLog.entries() == failures
+    assert :sys.get_state(EventStore).last_applied_index == 3
+    assert {:ok, %{status: :planning}} = Current.WorkflowStore.get(workflow_id)
+  end
+
+  test "a trailing rejected commit advances the replay cursor without an accepted entry" do
+    event = %Event.WorkflowCompleted{
+      id: Id.generate(),
+      workflow_id: Id.generate(),
+      timestamp: DateTime.utc_now()
+    }
+
+    live_log =
+      capture_log([level: :warning], fn ->
+        assert {:ok, 1} = Current.Consensus.propose(event)
+        # Synchronize with EventStore, not just FailedEventsLog: the warning
+        # is emitted after the rejected entry has been recorded.
+        assert :sys.get_state(EventStore).last_applied_index == 1
+      end)
+
+    assert live_log =~ "EventStore rejected live consensus commit 1"
+    assert live_log =~ "WorkflowCompleted"
+    assert {:ok, %{reason: reason}} = FailedEventsLog.get_entry(1)
+    assert reason != nil
+    failures = FailedEventsLog.entries()
+
+    replay_log = capture_log([level: :warning], fn -> restart_application() end)
+    refute replay_log =~ "EventStore rejected live consensus commit"
+
+    assert EventStore.latest_position() == 0
+    assert :sys.get_state(EventStore).last_applied_index == 1
+    assert FailedEventsLog.entries() == failures
+
+    assert {:ok, commit} = Log.get_commit(1)
+
+    duplicate_log =
+      capture_log([level: :warning], fn ->
+        send(EventStore, {:consensus_confirmed, commit})
+        assert :sys.get_state(EventStore).last_applied_index == 1
+      end)
+
+    refute duplicate_log =~ "EventStore rejected live consensus commit"
+    assert FailedEventsLog.entries() == failures
+  end
+
+  test "empty, malformed and multi-event proposals do not change the durable head" do
+    event = %Event.WorkflowCreated{
+      id: Id.generate(),
+      workflow_id: Id.generate(),
+      task_id: Id.generate(),
+      mode: :apply,
+      timestamp: DateTime.utc_now()
+    }
+
+    assert {:error, :invalid_events} = Current.Consensus.propose([])
+    assert {:error, :invalid_events} = Current.Consensus.propose(:not_an_event)
+    assert {:error, :invalid_events} = Current.Consensus.propose([event, event])
+    assert :empty = Log.head()
+    assert {:ok, 1} = Current.Consensus.propose([event])
+    :ok = await_event_in_store(event.id)
+  end
+
+  test "a replayed commit delivered again is ignored" do
+    event = %Event.WorkflowCreated{
+      id: Id.generate(),
+      workflow_id: Id.generate(),
+      task_id: Id.generate(),
+      mode: :apply,
+      timestamp: DateTime.utc_now()
+    }
+
+    assert {:ok, 1} = Current.Consensus.propose(event)
+    :ok = await_event_in_store(event.id)
+    restart_application()
+    :ok = Current.EventNotifier.subscribe(self(), event.workflow_id, :all)
+
+    # Model a notification queued before the snapshot was taken, without
+    # relying on scheduler timing to land in the startup overlap window.
+    assert {:ok, commit} = Log.get_commit(1)
+    send(EventStore, {:consensus_confirmed, commit})
+    assert :sys.get_state(EventStore).last_applied_index == 1
+    assert [%{position: 1, event: ^event}] = EventStore.list_entries_by_workflow_id(event.workflow_id)
+    refute_receive {:event_committed, _entry}, 50
+    assert FailedEventsLog.entries() == []
+  end
+
+  test "a consensus server crash rebuilds subscribers and continues the durable chain" do
+    event = %Event.WorkflowCreated{
+      id: Id.generate(),
+      workflow_id: Id.generate(),
+      task_id: Id.generate(),
+      mode: :apply,
+      timestamp: DateTime.utc_now()
+    }
+
+    assert {:ok, 1} = Current.Consensus.propose(event)
+    :ok = await_event_in_store(event.id)
+    old_runtime = Process.whereis(Current.RuntimeSupervisor)
+    old_store = Process.whereis(EventStore)
+    server = Process.whereis(Current.Consensus.SingleNodeServer)
+    ref = Process.monitor(server)
+    Process.exit(server, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^server, :killed}, 1_000
+    :ok = await_runtime_ready(old_runtime)
+    :ok = await_new_pid(EventStore, old_store)
+
+    next = %Event.ProposalProductionStarted{
+      id: Id.generate(),
+      workflow_id: event.workflow_id,
+      timestamp: DateTime.utc_now()
+    }
+
+    assert {:ok, 2} = Current.Consensus.propose(next)
+    :ok = await_event_in_store(next.id)
+    assert Enum.map(EventStore.list_entries_by_workflow_id(event.workflow_id), & &1.position) == [1, 2]
+  end
+
   test "a commit proposed after an application restart continues the existing chain" do
     workflow_id = Id.generate()
 
@@ -109,7 +290,7 @@ defmodule Current.Replay.ApplicationRestartRecoveryTest do
       }
     ]
 
-    Enum.each(events, fn e -> assert :ok = Current.Consensus.propose(e) end)
+    Enum.each(events, fn e -> assert {:ok, _index} = Current.Consensus.propose(e) end)
 
     assert {:ok, head_before} = Log.head()
 
@@ -125,7 +306,7 @@ defmodule Current.Replay.ApplicationRestartRecoveryTest do
       timestamp: DateTime.utc_now()
     }
 
-    assert :ok = Current.Consensus.propose(next_event)
+    assert {:ok, _index} = Current.Consensus.propose(next_event)
     assert {:ok, new_head} = Log.head()
 
     assert new_head.index == head_before.index + 1,
@@ -169,7 +350,7 @@ defmodule Current.Replay.ApplicationRestartRecoveryTest do
       }
     ]
 
-    Enum.each(events, fn e -> assert :ok = Current.Consensus.propose(e) end)
+    Enum.each(events, fn e -> assert {:ok, _index} = Current.Consensus.propose(e) end)
 
     assert {:ok, head_before} = Log.head()
 
@@ -183,7 +364,7 @@ defmodule Current.Replay.ApplicationRestartRecoveryTest do
       timestamp: DateTime.utc_now()
     }
 
-    assert :ok = Current.Consensus.propose(next_event)
+    assert {:ok, _index} = Current.Consensus.propose(next_event)
     assert {:ok, new_head} = Log.head()
 
     assert new_head.index == head_before.index + 1,
@@ -251,7 +432,7 @@ defmodule Current.Replay.ApplicationRestartRecoveryTest do
     # an event that's a legal Event struct but an illegal transition for
     # a plan-mode workflow (which never enters :applying), so it's
     # accepted by consensus, durably committed, but rejected by
-    # EventStore.append/1's transition check and recorded as failed.
+    # EventStore's transition check and recorded as failed.
     [poison_workflow_id | _] = plan_workflow_ids
 
     poison_event = %Event.EffectApplicationComplete{
@@ -261,7 +442,7 @@ defmodule Current.Replay.ApplicationRestartRecoveryTest do
       timestamp: DateTime.utc_now()
     }
 
-    assert :ok = Current.Consensus.propose(poison_event)
+    assert {:ok, _index} = Current.Consensus.propose(poison_event)
     :ok = await_failed_event(poison_event.id)
 
     # 3a/ wait for proposal_validated on every :apply-mode workflow, and
@@ -688,7 +869,7 @@ defmodule Current.Replay.ApplicationRestartRecoveryTest do
       timestamp: now
     }
 
-    assert :ok =
+    assert {:ok, _index} =
              Current.Consensus.propose(task_created)
 
     # Wait until the consensus-confirmed TaskCreated is canonical before
@@ -799,7 +980,7 @@ defmodule Current.Replay.ApplicationRestartRecoveryTest do
 
     # What this event looked like on disk before :version existed.
     pre_versioning = Map.delete(event, :version)
-    assert :ok = Current.Consensus.propose(pre_versioning)
+    assert {:ok, _index} = Current.Consensus.propose(pre_versioning)
     :ok = await_event_in_store(event.id)
 
     # Log is byte-faithful: it hands back exactly what was stored.

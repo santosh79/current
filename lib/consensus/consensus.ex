@@ -11,16 +11,18 @@ defmodule Current.Consensus do
   @server Current.Consensus.SingleNodeServer
 
   @doc """
-  Proposes one event or a batch of events to consensus.
+  Proposes one event to consensus (a singleton list is also accepted).
+  Empty lists and multi-event batches return `{:error, :invalid_events}`.
 
-  Returns :ok once the proposal has been accepted by consensus -- not
-  once the event is canonical in EventStore. Confirmation of that arrives
+  Returns `{:ok, index}` once the event is durably ordered by consensus -- not
+  once the event is canonical in EventStore. Workflow invariants are checked
+  asynchronously by EventStore, not by consensus. Confirmation arrives
   later, the same way every other committed event does: as
   {:event_committed, entry} to whoever is subscribed via
   Current.EventNotifier.subscribe/2,3.
   """
   @spec propose(Current.Event.t() | [Current.Event.t()]) ::
-          :ok | {:error, term()}
+          {:ok, pos_integer()} | {:error, term()}
   def propose(events) do
     Current.Consensus.SingleNodeServer.propose(@server, events)
   end

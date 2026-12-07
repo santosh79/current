@@ -3,6 +3,47 @@
 `Current.Consensus.Log` documents what the log guarantees and how it behaves.
 This file records *why* it is built the way it is.
 
+## One durable log, two layers
+
+Consensus orders and syncs events without checking workflow transitions.
+`Current.Consensus.propose/1` returns `{:ok, index}` after durability, not
+application validation. EventStore subscribes directly to consensus, validates
+with WorkflowReducer, and either publishes an accepted entry or records the
+index, event and rejection reason in FailedEventsLog. Both stores are in-memory
+projections of the WAL; neither has a second durable log. Live rejections
+also emit an EventStore warning with the commit index, event type and bounded
+rejection reason. Replay rebuilds rejected entries without repeating warnings.
+
+EventStore subscribes before reading the startup snapshot. Its
+`last_applied_index` ignores notifications already covered by replay, including
+rejected and historical empty commits. Accepted entry positions equal consensus
+indexes, so rejected commits leave gaps. Pagination and projection cursors must
+use ordered positions, not assume consecutive accepted events. The latest
+accepted position can be behind the WAL head.
+
+Log, failed-event storage, the notification registry, SingleNodeServer and
+EventStore are significant runtime children. Losing any of them rebuilds the
+runtime from the WAL, including subscriptions and downstream projections.
+
+### Batch compatibility
+
+The single-index design requires one event per commit. New proposals accept an
+event or a singleton list; empty and multi-event lists are refused before any
+write. The Commit struct and its hash encoding are unchanged, so existing
+single-event WALs need no rewrite. Historical empty commits are replayed as
+no-ops that advance the applied index.
+
+**Existing multi-event WALs require migration before upgrading.** EventStore
+fails startup with the offending commit index rather than silently overwriting
+entries at a shared index. Do not delete the WAL or rewrite its events in place:
+rewriting commit boundaries also changes the hash chain and all following
+indexes. A migration needs a backed-up log and an explicit cursor/index mapping;
+that migration is not provided by this refactor.
+
+The previous batch-based rollover fixture now writes one event per commit.
+The WAL itself remains an opaque durable commit log and does not enforce
+application transition rules.
+
 ## Why segments, and not `:disk_log`'s `:wrap` or `:rotate`
 
 `:disk_log` can bound a log's size itself, with the `:wrap` and `:rotate` types.

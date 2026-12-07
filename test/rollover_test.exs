@@ -70,9 +70,9 @@ defmodule Current.Consensus.RolloverTest do
   # Writes one workflow's whole life straight to consensus, ending in a
   # terminal state. No TaskCreated is proposed, so no orchestrator starts and
   # nothing else writes to the log while the test runs (and nothing needs
-  # resuming after the restart). The first two events share one commit; the
-  # rest get a commit each, so both batch shapes are covered. The long reason
-  # string makes commits big enough to fill segments quickly.
+  # resuming after the restart). Each event gets its own commit, so its
+  # EventStore position is the consensus index. The long reason string
+  # makes commits big enough to fill segments quickly.
   # Returns how many events it wrote.
   defp record_failed_workflow do
     workflow_id = Id.generate()
@@ -106,9 +106,10 @@ defmodule Current.Consensus.RolloverTest do
       timestamp: now
     }
 
-    :ok = Consensus.propose([created, started])
-    :ok = Consensus.propose(production_failed)
-    :ok = Consensus.propose(failed)
+    {:ok, _index} = Consensus.propose(created)
+    {:ok, _index} = Consensus.propose(started)
+    {:ok, _index} = Consensus.propose(production_failed)
+    {:ok, _index} = Consensus.propose(failed)
     4
   end
 

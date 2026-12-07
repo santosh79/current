@@ -141,7 +141,7 @@ defmodule Current.WorkflowRunner do
             timestamp: DateTime.utc_now()
           }
 
-          :ok = Current.Consensus.propose(event)
+          {:ok, _index} = Current.Consensus.propose(event)
           :proposed
         end
 

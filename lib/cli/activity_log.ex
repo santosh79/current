@@ -27,8 +27,8 @@ defmodule Current.ActivityLog do
   is replaced.
 
   A WAL line appears once the commit is durable in the WAL, which is
-  before EventStore has applied it. (EventCommitter logs an error if
-  EventStore later rejects one.)
+  before EventStore has applied it. EventStore logs a warning if it
+  rejects a live commit; replayed rejections are recorded quietly.
 
   Output is only printed while `config :current, activity_log: true`;
   `bin/current-server` turns it on. Otherwise the process just keeps

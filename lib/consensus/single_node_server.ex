@@ -23,22 +23,19 @@ defmodule Current.Consensus.SingleNodeServer do
     {:ok, state}
   end
 
-  @spec propose(GenServer.server(), [Current.Event.t()]) :: :ok | {:error, :invalid_events}
-  def propose(_server, []) do
-    {:error, :invalid_events}
-  end
-
-  def propose(server, events) when is_list(events) do
-    case Enum.all?(events, &Current.Event.valid?/1) do
-      false -> {:error, :invalid_events}
-      true -> GenServer.call(server, {:propose, events})
+  @spec propose(GenServer.server(), Current.Event.t() | [Current.Event.t()]) ::
+          {:ok, pos_integer()} | {:error, :invalid_events}
+  def propose(server, [event]) do
+    if Current.Event.valid?(event) do
+      GenServer.call(server, {:propose, [event]})
+    else
+      {:error, :invalid_events}
     end
   end
 
-  @spec propose(GenServer.server(), Current.Event.t()) :: :ok | {:error, :invalid_events}
-  def propose(server, event) do
-    propose(server, [event])
-  end
+  def propose(_server, events) when is_list(events), do: {:error, :invalid_events}
+
+  def propose(server, event), do: propose(server, [event])
 
   @spec subscribe(GenServer.server(), pid()) :: :ok
   def subscribe(server, pid) when is_pid(pid) do
@@ -63,21 +60,25 @@ defmodule Current.Consensus.SingleNodeServer do
           log_head_commit
       end
 
+    # 2/ Compute `previous_hash` and `index` for new commit based on Log Head
     {index, previous_hash} =
       case log_head_commit do
         nil -> {1, nil}
         _ -> {log_head_commit.index + 1, Commit.hash(log_head_commit)}
       end
 
+    # 3/ Create a new commit
     commit = Commit.new(index, events, previous_hash)
 
+    # 4/ Store in Log
     :ok = Log.put(commit, state.log)
 
+    # 5/ Notify Listeners
     Enum.each(state.listeners, fn listener ->
       send(listener, {:consensus_confirmed, commit})
     end)
 
-    {:reply, :ok, state}
+    {:reply, {:ok, commit.index}, state}
   end
 
   @impl true

@@ -146,7 +146,7 @@ defmodule Current do
     }
 
     case Current.Consensus.propose(event) do
-      :ok ->
+      {:ok, _index} ->
         {:ok, task_id}
 
       error ->
@@ -197,7 +197,7 @@ defmodule Current do
       # FailedEventsLog -- this pre-check just stops the common,
       # non-racy cases (already reviewed, plan-mode, terminal) from
       # returning :ok for an event that will never become canonical.
-      Current.Consensus.propose(event)
+      with {:ok, _index} <- Current.Consensus.propose(event), do: :ok
     end
   end
 
@@ -231,7 +231,7 @@ defmodule Current do
            timestamp: DateTime.utc_now()
          },
          {:ok, _next} <- WorkflowReducer.apply_event(workflow, event) do
-      Current.Consensus.propose(event)
+      with {:ok, _index} <- Current.Consensus.propose(event), do: :ok
     end
   end
 
@@ -264,7 +264,7 @@ defmodule Current do
            timestamp: DateTime.utc_now()
          },
          {:ok, _next} <- WorkflowReducer.apply_event(workflow, event) do
-      Current.Consensus.propose(event)
+      with {:ok, _index} <- Current.Consensus.propose(event), do: :ok
     end
   end
 

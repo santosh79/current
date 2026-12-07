@@ -8,7 +8,8 @@ defmodule Current.EventStore do
   rebuild that follows a Log crash, and a full application restart),
   EventStore reconstructs its state by replaying the entire durable
   commit history from Log through the same transition-validating logic
-  append/1 uses live. Because that validation is a pure function of "the
+  used for live consensus notifications. Entry positions are consensus commit
+  indexes, with gaps for rejected events. Because validation is a pure function of "the
   events already accepted for this workflow_id, in order," replaying the
   whole history in commit order reproduces exactly the same
   accepted/rejected outcome for every event as happened originally --
@@ -19,7 +20,9 @@ defmodule Current.EventStore do
 
   use GenServer
 
-  alias Current.Event
+  require Logger
+
+  alias Current.Consensus.{Commit, FailedEventsLog, Log, SingleNodeServer}
   alias Current.EventStore.Entry
   alias Current.WorkflowReducer
 
@@ -27,7 +30,7 @@ defmodule Current.EventStore do
   @workflow_index Current.EventStore.WorkflowIndex
 
   @type state :: %{
-          latest_position: non_neg_integer()
+          last_applied_index: non_neg_integer()
         }
 
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -43,30 +46,12 @@ defmodule Current.EventStore do
     @workflow_index =
       :ets.new(@workflow_index, [:named_table, :bag, :protected, read_concurrency: true])
 
-    state = %{latest_position: 0}
+    # Subscribe before taking the snapshot: commits ordered during replay are
+    # either in the snapshot or queued in our mailbox (possibly both).
+    :ok = SingleNodeServer.subscribe(SingleNodeServer, self())
+    state = %{last_applied_index: 0}
 
     {:ok, rebuild_from_log(state)}
-  end
-
-  # ---------------------------------------------------------------------------
-  # Append
-  # ---------------------------------------------------------------------------
-  @spec append(Current.Event.t()) ::
-          :ok | {:error, :invalid_event} | {:error, term()}
-  def append(event) do
-    if Event.valid?(event) do
-      case GenServer.call(__MODULE__, {:append, event}) do
-        {:ok, entry} ->
-          :ok = Current.EventNotifier.notify(entry)
-          :ok
-
-        {:error, reason} ->
-          :ok = Current.Consensus.FailedEventsLog.put(event)
-          {:error, reason}
-      end
-    else
-      {:error, :invalid_event}
-    end
   end
 
   # ---------------------------------------------------------------------------
@@ -123,8 +108,9 @@ defmodule Current.EventStore do
   end
 
   @doc """
-  Returns the position of the most recently committed entry.
-  Returns 0 when the log is empty.
+  Returns the consensus index of the most recently accepted entry.
+  Returns 0 when no event has been accepted. Rejected commits leave gaps;
+  this is not necessarily the WAL head or the last applied commit index.
   """
   @spec latest_position() :: non_neg_integer()
   def latest_position do
@@ -139,107 +125,70 @@ defmodule Current.EventStore do
   # ---------------------------------------------------------------------------
 
   @impl true
-  def handle_call({:append, event}, _from, state) do
-    {reply, new_state} = do_append(state, event)
-    {:reply, reply, new_state}
-  end
-
-  def handle_call({:list_by_workflow_id, workflow_id}, _from, state) do
-    result =
-      state.entries
-      |> Enum.filter(fn entry ->
-        Map.get(entry.event, :workflow_id) == workflow_id
-      end)
-      |> Enum.sort_by(fn entry ->
-        entry.position
-      end)
-      |> Enum.map(fn entry ->
-        entry.event
-      end)
-
-    {:reply, result, state}
-  end
-
-  def handle_call(:complete_log_entries, _from, state) do
-    entries = Enum.sort_by(state.entries, & &1.position)
-    {:reply, {:ok, entries}, state}
-  end
-
-  def handle_call({:entries_after, position, limit}, _from, state) do
-    entries =
-      state.entries
-      |> Enum.reverse()
-      |> Enum.drop_while(fn entry ->
-        entry.position <= position
-      end)
-      |> Enum.take(limit)
-
-    {:reply, {:ok, entries}, state}
-  end
-
-  def handle_call(:latest_position, _from, state) do
-    position =
-      case state.entries do
-        [%Entry{position: position} | _] -> position
-        [] -> 0
-      end
-
-    {:reply, position, state}
+  def handle_info({:consensus_confirmed, %Commit{} = commit}, state) do
+    {:noreply, apply_commit(state, commit, true)}
   end
 
   # ---------------------------------------------------------------------------
   # Internals
   # ---------------------------------------------------------------------------
 
-  defp do_append(state, event) do
-    case apply_event(state, event) do
-      {:ok, entry, new_state} ->
-        {{:ok, entry}, new_state}
-
-      {:error, reason} ->
-        {{:error, reason}, state}
-    end
-  end
-
   defp rebuild_from_log(state) do
-    Current.Consensus.Log.complete_log()
-    |> Enum.flat_map(& &1.events)
-    |> Enum.map(&Current.Event.Schema.upcast/1)
-    |> Enum.reduce(state, fn event, state ->
-      case apply_event(state, event) do
-        {:ok, _entry, new_state} ->
-          new_state
-
-        {:error, _reason} ->
-          :ok = Current.Consensus.FailedEventsLog.put(event)
-
-          state
-      end
+    Enum.reduce(Log.complete_log(), state, fn commit, acc ->
+      apply_commit(acc, commit, false)
     end)
   end
 
-  defp apply_event(state, event) do
-    case validate_workflow_transition(state, event) do
-      :ok ->
-        position = state.latest_position + 1
+  defp apply_commit(state, %Commit{index: index}, _notify?)
+       when index <= state.last_applied_index,
+       do: state
 
-        entry = %Entry{
-          position: position,
-          event: event,
-          inserted_at: DateTime.utc_now()
-        }
-
-        true = :ets.insert(@entries_table, {position, entry})
-        maybe_index_workflow(event, position)
-
-        {:ok, entry, %{state | latest_position: position}}
-
-      {:error, reason} ->
-        {:error, reason}
+  defp apply_commit(state, %Commit{index: index, events: events}, notify?) do
+    if index != state.last_applied_index + 1 do
+      raise "EventStore expected commit #{state.last_applied_index + 1}, got #{index}"
     end
+
+    case events do
+      [event] ->
+        event = Current.Event.Schema.upcast(event)
+
+        case validate_workflow_transition(event) do
+          :ok ->
+            entry = %Entry{
+              position: index,
+              event: event,
+              inserted_at: DateTime.utc_now()
+            }
+
+            true = :ets.insert(@entries_table, {index, entry})
+            maybe_index_workflow(event, index)
+            if notify?, do: Current.EventNotifier.notify(entry)
+
+          {:error, reason} ->
+            :ok = FailedEventsLog.put(index, event, reason)
+
+            if notify? do
+              Logger.warning(fn ->
+                "EventStore rejected live consensus commit #{index} " <>
+                  "(#{inspect(event.__struct__)}): " <>
+                  inspect(reason, limit: 20, printable_limit: 500)
+              end)
+            end
+        end
+
+      [] ->
+        # Historical empty commits still advance the applied cursor.
+        :ok
+
+      _ ->
+        raise "EventStore cannot replay multi-event commit #{index}; " <>
+                "migrate this WAL before upgrading to one event per commit"
+    end
+
+    %{state | last_applied_index: index}
   end
 
-  defp validate_workflow_transition(_state, event) do
+  defp validate_workflow_transition(event) do
     case Map.get(event, :workflow_id) do
       nil ->
         :ok

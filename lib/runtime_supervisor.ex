@@ -5,9 +5,11 @@ defmodule Current.RuntimeSupervisor do
   The consensus WAL is the runtime's durable authority. It starts first
   and replays synchronously before any other runtime component starts.
 
-  If the WAL process terminates, this supervisor shuts down the entire
-  runtime. Its parent, Current.Supervisor, may then start a fresh runtime
-  incarnation, which begins by reopening and replaying the WAL.
+  If the WAL, consensus server, EventStore, failed-event projection or event
+  registry terminates, this supervisor shuts down the entire runtime. Its
+  parent, Current.Supervisor, may then start a fresh incarnation, reopening
+  and replaying the WAL. In particular, replacing consensus also replaces
+  its subscribers, so EventStore cannot retain a stale subscription.
   """
 
   use Supervisor
@@ -31,9 +33,19 @@ defmodule Current.RuntimeSupervisor do
           restart: :temporary,
           significant: true
         ),
-        Current.Consensus.FailedEventsLog,
+        Supervisor.child_spec(
+          Current.Consensus.FailedEventsLog,
+          restart: :temporary,
+          significant: true
+        ),
         Supervisor.child_spec(
           {Registry, keys: :duplicate, name: Current.EventRegistry},
+          restart: :temporary,
+          significant: true
+        ),
+        Supervisor.child_spec(
+          {Current.Consensus.SingleNodeServer,
+           name: Current.Consensus.SingleNodeServer, log: Current.Consensus.Log},
           restart: :temporary,
           significant: true
         ),

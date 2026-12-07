@@ -337,9 +337,8 @@ defmodule Current.API do
       status: :ready,
       node: node(),
       version: version(),
-      # The WAL's own head commit index -- not EventStore's position,
-      # which drifts from it once a commit is rejected or holds several
-      # events.
+      # Latest durably ordered index. EventStore uses the same indexes,
+      # but its latest accepted entry may lag or precede rejected commits.
       wal_head: wal_head(),
       wal_path: Current.Consensus.Log.path(),
       proposal_builder: Application.get_env(:current, :proposal_builder),
