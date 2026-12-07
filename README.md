@@ -160,8 +160,7 @@ record. `current events` prints it.
 - Elixir 1.19 on Erlang/OTP (`mise.toml` pins OTP 28.5 and Elixir 1.19.5;
   run `mise install` if you use [mise](https://mise.jdx.dev/))
 - `git`, `make`, and `bash`
-- An OpenAI, Anthropic, or Google Gemini API key; or an Amazon Bedrock
-  bearer API key and explicitly configured model IDs (see below)
+- An OpenAI, Anthropic or Google Gemini API key
 
 ### 1. Get the code and build
 
@@ -179,32 +178,10 @@ In one terminal, export a key and start the server. It listens on
 `127.0.0.1:4000` and prints every request and commit as it happens.
 
 ```sh
-export GEMINI_API_KEY="..."     # or ANTHROPIC_API_KEY/OPENAI_API_KEY; see below for Bedrock
+export GEMINI_API_KEY="..."     # or ANTHROPIC_API_KEY/OPENAI_API_KEY
 export CURRENT_ALLOWED_COMMANDS=npm  # commands are denied unless allowlisted
 bin/current-server
 ```
-
-### Using Amazon Bedrock
-
-Bedrock uses bearer API keys and explicitly configured model IDs:
-
-```sh
-export AWS_BEARER_TOKEN_BEDROCK="..."
-export AWS_REGION="us-east-1"
-export CURRENT_BEDROCK_MODELS="us.anthropic.claude-sonnet-4-6"
-bin/current-server
-```
-
-Use `current models` to list the configured models, then select
-one with `--model`.
-
-Unlike other providers, Bedrock models are configured rather than
-discovered. Supply a comma-separated list of model or inference
-profile IDs supported by the Converse API and accessible to your
-AWS account.
-
-Model access is checked by AWS at invocation time. Changing the
-model list requires restarting the runtime.
 
 ### 3. Make a request
 
@@ -212,7 +189,7 @@ In another terminal, from the repository root:
 
 ```sh
 export PATH="$PWD:$PATH"   # puts the local `current` CLI on PATH
-current models             # models available in the runtime's catalog
+current models             # the models your keys give you
 MODEL="openai:gpt-5.6"     # replace with a model listed above
 
 current run "add CSRF protection to this app" \
@@ -566,7 +543,7 @@ the record.
 | `current events <workflow-or-task-id>` | The chain: a workflow's events, in log order. |
 | `current proposal <proposal-id>` | A proposal in full: intents, claims, observations, artifacts. |
 | `current artifact <artifact-id>` | An artifact's exact bytes, for piping. |
-| `current models` | Models available in the runtime's model catalog. |
+| `current models` | Models discovered from the configured providers. |
 | `current status` | Whether the runtime is up, and how it is configured. |
 
 `--model` is required; use a name `current models` prints.
@@ -635,9 +612,6 @@ These are not substitutes for authentication. See [Security](#security) and the
 | `GEMINI_API_KEY` | runtime | Enables `google:*` models |
 | `OPENAI_API_KEY` | runtime | Enables `openai:*` models |
 | `ANTHROPIC_API_KEY` | runtime | Enables `anthropic:*` models |
-| `AWS_BEARER_TOKEN_BEDROCK` | runtime | Bearer API key for Amazon Bedrock |
-| `AWS_REGION` | runtime | Bedrock region; non-empty values override `AWS_DEFAULT_REGION`, then application `:region`, then `us-east-1` |
-| `CURRENT_BEDROCK_MODELS` | runtime | Comma-separated Bedrock model or inference profile IDs; empty disables Bedrock models, unset preserves application configuration |
 | `CURRENT_DATA_DIR` | runtime (prod) | Where the log and artifacts live (default `./_data`) |
 | `CURRENT_ALLOWED_COMMANDS` | runtime | Comma-separated exact `cmd` values allowed for `run_command`; unset keeps the configured default |
 | `CURRENT_HTTP_PORT` | runtime | Port of the HTTP API (default `4000`) |
@@ -645,8 +619,7 @@ These are not substitutes for authentication. See [Security](#security) and the
 | `CURRENT_URL` | CLI | Where the CLI finds the runtime (default `http://127.0.0.1:4000`) |
 
 The runtime starts without an API key, but its model catalog is empty until
-a provider is configured. Bedrock requires both a bearer API key and an
-explicit model list.
+one is set.
 
 ### Application config (`config/*.exs`)
 
@@ -663,7 +636,7 @@ explicit model list.
 | `http[:allowed_hosts]` | `[]` | Exact Host authorities allowed in addition to loopback hosts on the configured port, for example `current.internal:443` |
 | `mcp[:allowed_origins]` | `[]` | Exact browser origins allowed on every route in addition to loopback origins |
 | `mcp[:allow_loopback_origins]` | `true` | Whether browser origins on `localhost`, `127.0.0.1`, and `[::1]` are accepted |
-| `model_catalog_clients` | OpenAI, Anthropic, Google, Bedrock | Providers asked for models |
+| `model_catalog_clients` | OpenAI, Anthropic, Google | Providers asked for models |
 
 **Proposal snapshots.** When `generate_proposal_files` is `true`, the runtime
 periodically writes a human-readable Markdown snapshot of each produced
@@ -726,7 +699,7 @@ vulnerabilities privately.
 | State and rejections rebuilt deterministically from the log | ✅ |
 | Content-addressed artifacts for every input and output | ✅ |
 | Versioned events with upcasting | ✅ |
-| Google, OpenAI, Bedrock and Anthropic models, chosen per task | ✅ |
+| Google, OpenAI and Anthropic models, chosen per task | ✅ |
 | MCP tools over stateless Streamable HTTP (`POST /mcp`) | ✅ |
 | Command executable allowlist (deny by default) | ✅ |
 | `current export` / `current replay`: re-execute on another machine and diff | planned |

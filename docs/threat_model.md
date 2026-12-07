@@ -69,8 +69,7 @@ ol. Everything below follows from that.
         ▼        ▼              ▼                 ▼
     OpenAI /  project     project dir;        data dir
     Google /
-   Bedrock /
-   Anthropic  dir         via commands,       (_data/)
+    Anthropic dir         via commands,       (_data/)
                           the OS, the
                           network, all
                           the user can read
@@ -93,7 +92,7 @@ ol. Everything below follows from that.
 |---|---|
 | The project directory | The thing being changed. Its integrity is the point |
 | Everything else the runtime's user can reach | Home directory, SSH keys, other repos, cloud credentials. Reachable by commands |
-| API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK`) | Spend money; in the runtime's environment |
+| API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) | Spend money; in the runtime's environment |
 | Access to the HTTP API port | Whoever can reach it controls the runtime (T6) |
 | Secrets inside the project | Can reach the provider (via observe) or the data dir (via read results and command output) |
 | The data dir (`_data/`) | The record. Also holds copies of everything read, deleted, edited or printed |
@@ -413,10 +412,9 @@ process group) and an output cap first; then log snapshots.
 
 ### T12. Talking to the model provider
 
-Google Gemini, Amazon Bedrock, OpenAI and Anthropic requests use
-Erlang's `:httpc` through `Current.LLMClient.HTTP`. All network operations
-(completions for every provider and remote model listing for Google, OpenAI
-and Anthropic) explicitly pass `ssl:` options with `verify: :verify_peer`,
+Google Gemini, OpenAI and Anthropic requests use Erlang's `:httpc` through
+`Current.LLMClient.HTTP`. All four operations (completion and model listing
+for both providers) explicitly pass `ssl:` options with `verify: :verify_peer`,
 OS CA certificates from `:public_key.cacerts_get/0`, HTTPS hostname matching,
 and TLS 1.2/1.3 only. Redirects are not followed automatically. A missing or
 empty OS CA store returns `{:error, :no_ca_certificates}` rather than raising
@@ -435,9 +433,6 @@ config :current, Current.LLMClient.Anthropic,
 
 config :current, Current.LLMClient.Google,
   base_url: "https://generativelanguage.googleapis.com/v1beta"
-
-config :current, Current.LLMClient.Bedrock,
-  base_url: "https://bedrock-runtime.us-east-1.amazonaws.com"
 ```
 
 Overrides are read per call, must use HTTPS, and may not contain embedded
@@ -445,27 +440,10 @@ credentials, a query or a fragment. Treat this configuration as trusted:
 the configured host receives prompts and API keys. There is no configuration
 switch to disable certificate verification.
 
-Amazon Bedrock uses the Converse API over this same verified HTTPS transport.
-Current reads `AWS_BEARER_TOKEN_BEDROCK` from the environment and sends the
-bearer key and model input to the configured regional Bedrock runtime endpoint.
-Model IDs and inference profile IDs are explicitly configured by the operator.
-Current does not call AWS control-plane APIs, discover AWS resources, or manage
-IAM credentials or permissions. Listing configured Bedrock models is local
-and does not verify invocation access.
-
-AWS is responsible for authorizing model invocations and routing requests
-associated with inference profiles. An inference profile may route requests
-to other AWS regions: selecting a regional endpoint alone does not guarantee
-that inference remains within that region. As with other providers, a
-`base_url` override is trusted operator configuration; credentials and model
-input are sent to that endpoint.
-
 Offline tests in `test/llm_integration/tls_test.exs` use a loopback TLS
 listener with a freshly generated private CA and assert an `unknown_ca` TLS
-alert for completion requests from all four providers and remote model
-listing from Google, OpenAI and Anthropic. Bedrock listing performs no network
-I/O. A verification-disabled positive control in the test alone checks that
-the listener actually serves HTTP.
+alert for all four provider operations. A verification-disabled positive
+control in the test alone checks that the listener actually serves HTTP.
 `http_test.exs` covers the shared TLS options, CA-loading errors and URL
 validation. These tests require no real API keys or external network.
 
@@ -543,7 +521,7 @@ CA store and trusted endpoint configuration.
 
 | Priority | Change | Addresses |
 |---|---|---|
-| 1 (implemented) | Shared explicit TLS verification for provider calls; offline bad-certificate refusal tests for all providers' network operations | T12 |
+| 1 (implemented) | Shared explicit TLS verification for provider calls; offline bad-certificate refusal tests for both providers and operations | T12 |
 | 2 | Command timeout (kill the process group) and output cap | T11 |
 | 3 | Minimal environment for commands | T3, T5 |
 | 4 (partly implemented) | Command allowlist: executable allowlist enforced at apply time (implemented); enforcement at validation and argument patterns (outstanding) | T3 |
@@ -588,5 +566,5 @@ cheapest way to keep the claim true.
 | Hash chain verified on start; bad commit refused | `Current.Consensus.Log.put/2`, `init/1`; `Commit.hash/1` | Flip a byte in a closed segment; startup must fail naming it |
 | Artifacts are content-addressed but not re-verified on read | `Current.BlobStore.put/1`, `read/1` | |
 | Reviewer identity is the client's `$USER` | `Current.CLI.reviewer/0` | |
-| Provider calls explicitly verify certificates and HTTPS hostnames, using TLS 1.2/1.3 and OS CAs; CA-loading failures return an error | `Current.LLMClient.HTTP.request/3` and `ssl_opts/1`, used by all four providers for completion and by Google, OpenAI and Anthropic for remote model listing | `test/llm_integration/tls_test.exs` checks untrusted-CA refusal for each network operation; `http_test.exs` checks policy and missing CA stores; `http_hostname_test.exs` checks hostname verification |
+| Provider calls explicitly verify certificates and HTTPS hostnames, using TLS 1.2/1.3 and OS CAs; CA-loading failures return an error | `Current.LLMClient.HTTP.request/3` and `ssl_opts/1`, used by Google, OpenAI and Anthropic for completion and model listing | `test/llm_integration/tls_test.exs` checks untrusted-CA refusal for all four operations; `http_test.exs` checks policy and missing CA stores |
 | Every HTTP route rejects unapproved Host authorities and browser Origins before reading the body | `Current.HTTP.RequestGuard`, before `Plug.Parsers` in `Current.HTTP.Router` | `test/http/request_guard_test.exs` covers loopback ports, configured hosts, missing/repeated headers, foreign origins, and both response formats |

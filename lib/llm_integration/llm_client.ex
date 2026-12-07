@@ -2,14 +2,10 @@ defmodule Current.LLMClient do
   @moduledoc """
   The contract between Current and a model provider.
 
-  Clients are plain modules, not processes: they hold no state.
-  Credentials are read from the environment per call.
-
-  A completion is one HTTP request. Model listing may use remote
-  discovery or local configuration.
-
-  Isolation and deadlines are the caller's responsibility
-  (Current.LLMProposalBuilder runs every completion in its own Task).
+  Clients are plain modules, not processes: they hold no state (the API
+  key is read from the environment per call), each call is one HTTP
+  request, and isolation and the deadline are the caller's
+  (Current.LLMProposalBuilder runs every call in its own Task).
 
   Expected failures -- no API key, provider down, HTTP error, truncated
   output -- are returned as `{:error, reason}`, never raised.

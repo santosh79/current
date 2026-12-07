@@ -210,12 +210,7 @@ defmodule Current.LLMProposalBuilder do
 
     case ProposalDecoder.decode_reply(raw, state.workflow_id) do
       {:ok, {:proposal, %Proposal{} = proposal}} ->
-        proposal = %Proposal{
-          proposal
-          | observations: attach(state.observations, proposal),
-            tokens_consumed: state.cumulative_usage
-        }
-
+        proposal = %Proposal{proposal | observations: attach(state.observations, proposal), tokens_consumed: state.cumulative_usage}
         {:ok, proposal, raw_output_blob_id}
 
       # The last prompt said a proposal was required and got another

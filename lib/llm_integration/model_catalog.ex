@@ -1,17 +1,13 @@
 defmodule Current.ModelCatalog do
   @moduledoc """
-  Collects models from configured LLM providers once at application startup
+  Lists models from the configured LLM providers once at application startup
   and keeps, in its state, a map from each provider-qualified model name to
-  the client that serves it.
-
-  Providers may discover their models remotely or return explicitly
-  configured model IDs.
+  the client that serves it:
 
       %{
         "google:gemini-4-neon" => Current.LLMClient.Google,
         "openai:gpt-5.6" => Current.LLMClient.OpenAI,
-        "anthropic:claude-opus-5-5" => Current.LLMClient.Anthropic,
-        "bedrock:us.anthropic.claude-sonnet-4-6" => Current.LLMClient.Bedrock
+        "anthropic:claude-opus-5-5" => Current.LLMClient.Anthropic
       }
   """
   use GenServer
@@ -81,8 +77,7 @@ defmodule Current.ModelCatalog do
     Application.get_env(:current, :model_catalog_clients, [
       Current.LLMClient.OpenAI,
       Current.LLMClient.Anthropic,
-      Current.LLMClient.Google,
-      Current.LLMClient.Bedrock
+      Current.LLMClient.Google
     ])
   end
 
