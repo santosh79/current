@@ -69,12 +69,9 @@ defmodule Current do
              {:invalid_project_dir, Path.t(),
               :parent_segment | :not_a_directory | :too_many_links}}
           | {:error, term()}
-  def submit_task(%Request{model: model} = req, caller_pid, project_dir \\ ".")
+  def submit_task(%Request{} = req, caller_pid, project_dir \\ ".")
       when is_pid(caller_pid) and is_binary(project_dir) do
-    with :ok <- Current.InputLimits.check_all(prompt: req.input, model: model, dir: project_dir),
-         :ok <- validate_model(model),
-         :ok <- validate_timeout(req.timeout_ms),
-         :ok <- validate_project_dir(project_dir),
+    with :ok <- run_validations(req, project_dir),
          {:ok, canonical} <- canonical_project_dir(project_dir) do
       do_submit_task(req, caller_pid, canonical)
     end
@@ -286,5 +283,15 @@ defmodule Current do
       metadata: metadata,
       timestamp: DateTime.utc_now()
     }
+  end
+
+  defp run_validations(req, project_dir) do
+    with :ok <-
+           Current.InputLimits.check_all(prompt: req.input, model: req.model, dir: project_dir),
+         :ok <- validate_model(req.model),
+         :ok <- validate_timeout(req.timeout_ms),
+         :ok <- validate_project_dir(project_dir) do
+      :ok
+    end
   end
 end
