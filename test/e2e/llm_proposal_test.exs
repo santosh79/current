@@ -364,7 +364,7 @@ defmodule Current.E2E.LLMProposalTest do
 
     test "is cut off by the per-task timeout, and nothing arrives late",
          %{project: project} do
-      put_env(:llm_task_timeout_ms, 300)
+      put_env(:llm_proposal_timeout_ms, 300)
 
       # Answers quickly, every time, and never proposes: only the bound
       # on the whole task can stop this.

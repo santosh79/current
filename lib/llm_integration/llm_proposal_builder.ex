@@ -23,13 +23,13 @@ defmodule Current.LLMProposalBuilder do
   (see Current.Observation), in the order it asked, each settled as shown
   or refused. They hold artifact ids, never contents.
 
-  The conversation is bounded three ways:
+  The conversation is bounded two ways:
 
-    * each model call by the timeout WorkflowOrchestrator passes in;
     * the number of context requests by @max_observe_rounds, and how much
       they may return in total by @context_budget_bytes;
-    * the whole build -- every call and every read -- by the task's own
-      `timeout_ms` when it was submitted with one, else `task_timeout_ms/0`.
+    * the whole build -- every call and every read -- by the `timeout_ms`
+      passed into `build/5`, with each model call given the remaining time
+      from that budget.
 
   Per Current.ProposalBuilder's @callback contract, this module owns its
   own crash and timeout handling completely -- WorkflowOrchestrator no
@@ -56,23 +56,10 @@ defmodule Current.LLMProposalBuilder do
 
   @max_repairs 2
 
-  # How long one task's proposal may take in total, however many times
-  # the model is called. Hard-coded for now; the application env key is
-  # only there so tests don't have to wait this long.
-  @task_timeout_ms 600_000
-
   # How many times the model may ask for context before it has to
   # propose, and how many bytes of results it may be shown in total.
   @max_observe_rounds 8
   @context_budget_bytes 400_000
-
-  @doc """
-  The bound on one whole build: every model call and every read between
-  them. A build still running after this long is killed and fails at the
-  `:timeout` stage.
-  """
-  @spec task_timeout_ms() :: pos_integer()
-  def task_timeout_ms, do: Application.get_env(:current, :llm_task_timeout_ms, @task_timeout_ms)
 
   @impl true
   @spec build(Request.t(), Current.Id.t(), String.t(), pos_integer(), Path.t() | nil) ::
@@ -81,15 +68,18 @@ defmodule Current.LLMProposalBuilder do
           | {:error, ProposalProductionError.t()}
   def build(%Request{} = req, workflow_id, model, timeout_ms, project_dir)
       when is_binary(model) and is_integer(timeout_ms) and timeout_ms > 0 do
-    within_task_timeout(req, fn ->
+    started_at = System.monotonic_time(:millisecond)
+
+    within_task_timeout(timeout_ms, fn ->
       with {:ok, client} <- client_for(model),
            {:ok, project} <- project_layout(project_dir) do
-        converse(%{
+        initial_state = %{
           request: req,
           workflow_id: workflow_id,
           model: model,
           client: client,
-          call_timeout_ms: timeout_ms,
+          started_at: started_at,
+          timeout_ms: timeout_ms,
           project: project,
           messages:
             LLMPromptBuilder.initial_messages(req, project, project_dir, @max_observe_rounds),
@@ -99,7 +89,10 @@ defmodule Current.LLMProposalBuilder do
           rounds_left: @max_observe_rounds,
           repairs_left: @max_repairs,
           budget: @context_budget_bytes
-        })
+        }
+
+        send(self(), {:converse, initial_state})
+        converse_loop()
       end
     end)
   end
@@ -141,8 +134,7 @@ defmodule Current.LLMProposalBuilder do
   # doing when time runs out -- waiting on the model or walking a huge
   # directory for a glob. The per-call task below is linked to this one,
   # so killing this one takes an in-flight model call down with it.
-  defp within_task_timeout(%Request{timeout_ms: requested}, build) do
-    timeout_ms = requested || task_timeout_ms()
+  defp within_task_timeout(timeout_ms, build) do
     task = Task.async(fn -> contained(build) end)
 
     case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do
@@ -160,47 +152,75 @@ defmodule Current.LLMProposalBuilder do
 
   ## --- The conversation -----------------------------------------------------
 
-  # One turn: ask, then either finish with the proposal or run what the
-  # model asked to see and ask again.
+  # Drives the conversation via self-sent {:converse, state} messages
+  # until a turn produces a final {:ok, ...} or {:error, ...} result.
+  defp converse_loop do
+    receive do
+      {:converse, state} ->
+        case converse(state) do
+          :continue -> converse_loop()
+          result -> result
+        end
+    end
+  end
+
+  # One turn: ask with the remaining time budget, then either finish with
+  # the proposal or schedule the next turn by sending {:converse, next_state}
+  # to self().
   defp converse(state) do
-    case call_with_timeout(
-           state.client,
-           state.messages,
-           state.call_timeout_ms,
-           state.model
-         ) do
-      {:ok, %{text: raw, usage: usage}} ->
-        calls = state.calls + 1
-        cumulative_usage = add_usage(state.cumulative_usage, usage)
-
-        ActivityHub.llm_responded(
-          state.workflow_id,
-          calls,
-          usage,
-          cumulative_usage
-        )
-
-        handle_reply(raw, %{
-          state
-          | messages: LLMPromptBuilder.append_message(state.messages, :assistant, raw),
-            calls: calls,
-            cumulative_usage: cumulative_usage
-        })
-
-      {:error, :timeout} ->
+    case remaining_timeout_ms(state) do
+      remaining_ms when remaining_ms <= 0 ->
         {:error,
          %ProposalProductionError{
            stage: :timeout,
-           reason: "no response after #{state.call_timeout_ms}ms"
+           reason: "no proposal after #{state.timeout_ms}ms"
          }}
 
-      {:error, reason} ->
-        {:error,
-         %ProposalProductionError{
-           stage: :connection,
-           reason: reason
-         }}
+      remaining_ms ->
+        case call_with_timeout(
+               state.client,
+               state.messages,
+               remaining_ms,
+               state.model
+             ) do
+          {:ok, %{text: raw, usage: usage}} ->
+            calls = state.calls + 1
+            cumulative_usage = add_usage(state.cumulative_usage, usage)
+
+            ActivityHub.llm_responded(
+              state.workflow_id,
+              calls,
+              usage,
+              cumulative_usage
+            )
+
+            handle_reply(raw, %{
+              state
+              | messages: LLMPromptBuilder.append_message(state.messages, :assistant, raw),
+                calls: calls,
+                cumulative_usage: cumulative_usage
+            })
+
+          {:error, :timeout} ->
+            {:error,
+             %ProposalProductionError{
+               stage: :timeout,
+               reason: "no response after #{remaining_ms}ms (#{state.timeout_ms}ms budget)"
+             }}
+
+          {:error, reason} ->
+            {:error,
+             %ProposalProductionError{
+               stage: :connection,
+               reason: reason
+             }}
+        end
     end
+  end
+
+  defp remaining_timeout_ms(%{started_at: started_at, timeout_ms: timeout_ms}) do
+    elapsed_ms = System.monotonic_time(:millisecond) - started_at
+    timeout_ms - elapsed_ms
   end
 
   ## --- Decode + provenance ------------------------------------------------
@@ -210,7 +230,12 @@ defmodule Current.LLMProposalBuilder do
 
     case ProposalDecoder.decode_reply(raw, state.workflow_id) do
       {:ok, {:proposal, %Proposal{} = proposal}} ->
-        proposal = %Proposal{proposal | observations: attach(state.observations, proposal), tokens_consumed: state.cumulative_usage}
+        proposal = %Proposal{
+          proposal
+          | observations: attach(state.observations, proposal),
+            tokens_consumed: state.cumulative_usage
+        }
+
         {:ok, proposal, raw_output_blob_id}
 
       # The last prompt said a proposal was required and got another
@@ -239,7 +264,7 @@ defmodule Current.LLMProposalBuilder do
 
         ActivityHub.observe_settled(state.workflow_id, round, made)
 
-        converse(%{
+        next_state = %{
           state
           | observations: state.observations ++ observations,
             messages:
@@ -251,10 +276,13 @@ defmodule Current.LLMProposalBuilder do
             rounds_left: state.rounds_left - 1,
             repairs_left: @max_repairs,
             budget: budget
-        })
+        }
+
+        send(self(), {:converse, next_state})
+        :continue
 
       {:error, reason} when state.repairs_left > 0 ->
-        converse(%{
+        next_state = %{
           state
           | messages:
               LLMPromptBuilder.append_message(
@@ -263,7 +291,10 @@ defmodule Current.LLMProposalBuilder do
                 LLMPromptBuilder.repair_message(reason)
               ),
             repairs_left: state.repairs_left - 1
-        })
+        }
+
+        send(self(), {:converse, next_state})
+        :continue
 
       {:error, reason} ->
         {:error,
@@ -348,3 +379,4 @@ defmodule Current.LLMProposalBuilder do
     end
   end
 end
+

@@ -414,7 +414,9 @@ defmodule Current.WorkflowOrchestrator do
 
   defp start_proposal_production(state) do
     builder = Application.fetch_env!(:current, :proposal_builder)
-    timeout_ms = Application.fetch_env!(:current, :llm_proposal_timeout_ms)
+
+    timeout_ms =
+      state.request.timeout_ms || Application.fetch_env!(:current, :llm_proposal_timeout_ms)
 
     orchestrator = self()
     project_dir = state.project_dir
